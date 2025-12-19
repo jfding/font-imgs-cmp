@@ -8,31 +8,51 @@ pub struct ImageComparator {
 impl ImageComparator {
     pub fn new() -> Self {
         Self {
-            hasher_config: HasherConfig::new().hash_alg(HashAlg::Gradient),
+            hasher_config: HasherConfig::new().hash_alg(HashAlg::DoubleGradient),
         }
     }
 
-    /// Compares two images using perceptual hashing
-    /// Returns true if images are the same (within threshold), false otherwise
-    pub fn compare_images(&self, img1_bytes: &[u8], img2_bytes: &[u8]) -> Result<bool> {
-        // Decode images using img_hash's image loader
-        let img1 = img_hash::image::load_from_memory(img1_bytes)
+    /// Convert image bytes to img_hash format
+    /// Handles JPG and other formats by using the image crate first
+    fn convert_to_img_hash_format(&self, img_bytes: &[u8]) -> Result<img_hash::image::ImageBuffer<img_hash::image::Rgb<u8>, Vec<u8>>> {
+        // Load image using the image crate (supports JPEG and other formats)
+        let img = image::load_from_memory(img_bytes)
+            .context("Failed to decode image from bytes")?;
+
+        // Convert to RGB8 format that img_hash can work with
+        let rgb_img = img.to_rgb8();
+
+        // Convert image::RgbImage to img_hash::image::ImageBuffer
+        let (width, height) = rgb_img.dimensions();
+        let img_hash_buffer = img_hash::image::ImageBuffer::<img_hash::image::Rgb<u8>, _>::from_raw(
+            width,
+            height,
+            rgb_img.into_raw(),
+        )
+        .context("Failed to convert image to img_hash format")?;
+
+        Ok(img_hash_buffer)
+    }
+
+    /// Compares two images and returns the distance value
+    pub fn compare_images_distance(
+        &self,
+        img1_bytes: &[u8],
+        img2_bytes: &[u8],
+    ) -> Result<u32> {
+        // Decode and convert images to img_hash format
+        let img1 = self.convert_to_img_hash_format(img1_bytes)
             .context("Failed to decode first image")?;
-        let img2 = img_hash::image::load_from_memory(img2_bytes)
+        let img2 = self.convert_to_img_hash_format(img2_bytes)
             .context("Failed to decode second image")?;
 
-        // Create hasher from config and calculate perceptual hashes
         let hasher = self.hasher_config.to_hasher();
         let hash1 = hasher.hash_image(&img1);
         let hash2 = hasher.hash_image(&img2);
 
-        // Compare hashes (Hamming distance)
-        // Images are considered the same if distance is 0 (exact match)
-        // For perceptual hashing, we could use a threshold, but for font comparison
-        // we want exact matches, so distance 0 means same
         let distance = hash1.dist(&hash2);
-        
-        Ok(distance == 0)
+
+        Ok(distance)
     }
 
     /// Compares two images with a configurable threshold
@@ -43,17 +63,7 @@ impl ImageComparator {
         img2_bytes: &[u8],
         threshold: u32,
     ) -> Result<bool> {
-        let img1 = img_hash::image::load_from_memory(img1_bytes)
-            .context("Failed to decode first image")?;
-        let img2 = img_hash::image::load_from_memory(img2_bytes)
-            .context("Failed to decode second image")?;
-
-        let hasher = self.hasher_config.to_hasher();
-        let hash1 = hasher.hash_image(&img1);
-        let hash2 = hasher.hash_image(&img2);
-
-        let distance = hash1.dist(&hash2);
-        
+        let distance = self.compare_images_distance(img1_bytes, img2_bytes)?;
         Ok(distance <= threshold)
     }
 }

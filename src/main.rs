@@ -5,6 +5,7 @@ mod unicode;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -20,8 +21,12 @@ struct Args {
     #[arg(long)]
     font2: String,
 
+    /// threadhold value
+    #[arg(long, default_value_t = 10)]
+    threshold: u32,
+
     /// API base URL
-    #[arg(long, default_value = "http://localhost:8080/font")]
+    #[arg(long, default_value = "https://tool.tripitakas.net/static/img/fonts/{font}/{unicode_code}.jpg")]
     api_url: String,
 
     /// Output JSON file path
@@ -35,6 +40,100 @@ struct Args {
     /// Maximum retries for failed requests
     #[arg(long, default_value_t = 3)]
     max_retries: u32,
+
+    /// Unicode value(s) for character comparison
+    /// If provided, only specified characters will be compared instead of all CJK characters
+    /// Supports: single value, comma-separated values, ranges, or combinations
+    /// Example: --unicode 1234 or --unicode 1234,5679 or --unicode 1234-5678 or --unicode 1235-5678,1112
+    /// Also supports hex: --unicode U+4E00 or --unicode 0x4E00 or --unicode 4E00
+    #[arg(long)]
+    unicode: Option<String>,
+
+    /// Cache directory to save fetched images
+    /// Images are saved with pattern: {unicode_code_point}-{font}.jpg
+    /// If not provided, images are not cached
+    #[arg(long)]
+    cache_dir: Option<String>,
+}
+
+/// Parse a single unicode value string into a u32 code point
+/// Supports formats: "U+4E00", "0x4E00", "4E00", or decimal "19968"
+fn parse_unicode_value(s: &str) -> Result<u32> {
+    let s = s.trim();
+
+    // Handle U+ prefix
+    if s.starts_with("U+") || s.starts_with("u+") {
+        let hex_str = &s[2..];
+        u32::from_str_radix(hex_str, 16)
+            .context(format!("Invalid hex unicode value: {}", s))
+    }
+    // Handle 0x prefix
+    else if s.starts_with("0x") || s.starts_with("0X") {
+        u32::from_str_radix(&s[2..], 16)
+            .context(format!("Invalid hex unicode value: {}", s))
+    }
+    // Try hex first (if contains A-F), then decimal
+    else if s.chars().any(|c| matches!(c, 'A'..='F' | 'a'..='f')) {
+        u32::from_str_radix(s, 16)
+            .context(format!("Invalid hex unicode value: {}", s))
+    }
+    // Try decimal
+    else {
+        s.parse::<u32>()
+            .context(format!("Invalid unicode value: {} (must be hex or decimal)", s))
+    }
+}
+
+/// Parse a unicode string that may contain ranges and comma-separated values
+/// Supports formats:
+///   - Single value: "1234", "U+4E00", "0x4E00"
+///   - Multiple values: "1234,5679"
+///   - Range: "1234-5678"
+///   - Combination: "1235-5678,1112"
+/// Returns a vector of code points
+fn parse_unicode_range(s: &str) -> Result<Vec<u32>> {
+    let mut code_points = Vec::new();
+
+    // Split by comma to handle multiple values/ranges
+    for part in s.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+
+        // Check if it's a range (contains '-')
+        if part.contains('-') {
+            let parts: Vec<&str> = part.split('-').collect();
+            if parts.len() != 2 {
+                anyhow::bail!("Invalid range format: {} (expected 'start-end')", part);
+            }
+
+            let start = parse_unicode_value(parts[0].trim())
+                .context(format!("Invalid start value in range: {}", part))?;
+            let end = parse_unicode_value(parts[1].trim())
+                .context(format!("Invalid end value in range: {}", part))?;
+
+            if start > end {
+                anyhow::bail!("Invalid range: start ({}) must be <= end ({})", start, end);
+            }
+
+            // Add all code points in the range
+            for code_point in start..=end {
+                code_points.push(code_point);
+            }
+        } else {
+            // Single value
+            let code_point = parse_unicode_value(part)
+                .context(format!("Failed to parse unicode value: {}", part))?;
+            code_points.push(code_point);
+        }
+    }
+
+    // Remove duplicates and sort
+    code_points.sort();
+    code_points.dedup();
+
+    Ok(code_points)
 }
 
 #[tokio::main]
@@ -44,13 +143,18 @@ async fn main() -> Result<()> {
     println!("Starting font comparison:");
     println!("  Font 1: {}", args.font1);
     println!("  Font 2: {}", args.font2);
+    println!("  Threshold: {}", args.threshold);
     println!("  API URL: {}", args.api_url);
     println!("  Output: {}", args.output);
     println!("  Concurrency: {}", args.concurrency);
+    if let Some(ref cache_dir) = args.cache_dir {
+        println!("  Cache directory: {}", cache_dir);
+    }
     println!();
 
     // Initialize components
-    let api_client = Arc::new(api::ApiClient::new(args.api_url.clone())?);
+    let cache_dir = args.cache_dir.as_ref().map(|s| PathBuf::from(s));
+    let api_client = Arc::new(api::ApiClient::with_cache(args.api_url.clone(), cache_dir)?);
     let comparator = Arc::new(comparison::ImageComparator::new());
     let mut summary_builder = summary::SummaryBuilder::new(
         args.font1.clone(),
@@ -62,10 +166,56 @@ async fn main() -> Result<()> {
     let semaphore = Arc::new(Semaphore::new(args.concurrency));
     let mut handles = Vec::new();
 
-    // Collect all characters first
-    let characters: Vec<char> = unicode::cjk_characters().collect();
+    // Collect characters based on whether unicode argument is provided
+    let is_custom_unicode_mode = args.unicode.is_some();
+    let characters: Vec<char> = if let Some(ref unicode_str) = args.unicode {
+        // Custom unicode mode - parse the unicode string (can be single value, range, or comma-separated)
+        let code_points = parse_unicode_range(unicode_str)
+            .context("Failed to parse unicode value")?;
+
+        let mut chars = Vec::new();
+        let mut invalid_points = Vec::new();
+
+        for code_point in code_points {
+            match char::from_u32(code_point) {
+                Some(ch) => chars.push(ch),
+                None => invalid_points.push(code_point),
+            }
+        }
+
+        if !invalid_points.is_empty() {
+            eprintln!("Warning: {} invalid unicode code point(s) ignored: {:?}",
+                     invalid_points.len(), invalid_points);
+        }
+
+        if chars.is_empty() {
+            anyhow::bail!("No valid characters found in unicode specification: {}", unicode_str);
+        }
+
+        println!("Custom unicode mode: {} character(s) specified", chars.len());
+        if chars.len() <= 10 {
+            let char_list: Vec<String> = chars.iter()
+                .map(|ch| format!("{} (U+{:04X})", ch, *ch as u32))
+                .collect();
+            let char_list_str = char_list.join(", ");
+            println!("  Characters: {}", char_list_str);
+        } else {
+            let first_few: Vec<String> = chars.iter().take(5)
+                .map(|ch| format!("{} (U+{:04X})", ch, *ch as u32))
+                .collect();
+            let first_few_str = first_few.join(", ");
+            println!("  First few: {} ... ({} total)", first_few_str, chars.len());
+        }
+
+        chars
+    } else {
+        // All CJK characters mode
+        unicode::cjk_characters().collect()
+    };
     let total = characters.len();
-    println!("Processing {} CJK characters...", total);
+    if !is_custom_unicode_mode {
+        println!("Processing {} CJK characters...", total);
+    }
 
     // Process characters in parallel
     for (index, character) in characters.iter().enumerate() {
@@ -75,7 +225,11 @@ async fn main() -> Result<()> {
         let font2 = args.font2.clone();
         let permit = semaphore.clone().acquire_owned().await?;
         let max_retries = args.max_retries;
+        let threshold = args.threshold;
         let character = *character; // Clone the character value
+
+        // print the character and the unicode value
+        println!("Processing character: {} (U+{:04X})", character, character as u32);
 
         let handle = tokio::spawn(async move {
             let _permit = permit; // Hold permit until task completes
@@ -90,9 +244,11 @@ async fn main() -> Result<()> {
 
             match (img1_result, img2_result) {
                 (Ok(img1_bytes), Ok(img2_bytes)) => {
-                    match comparator.compare_images(&img1_bytes, &img2_bytes) {
-                        Ok(true) => Some((character, true)),
-                        Ok(false) => Some((character, false)),
+                    match comparator.compare_images_distance(&img1_bytes, &img2_bytes) {
+                        Ok(distance) => {
+                            let is_same = distance <= threshold;
+                            Some((character, is_same, Some(distance)))
+                        }
                         Err(e) => {
                             eprintln!(
                                 "Warning: Failed to compare images for character '{}': {}",
@@ -123,7 +279,7 @@ async fn main() -> Result<()> {
     println!("All characters queued. Processing...");
 
     // Collect results
-    let mut results: Vec<(usize, Option<(char, bool)>)> = Vec::new();
+    let mut results: Vec<(usize, Option<(char, bool, Option<u32>)>)> = Vec::new();
     for (index, handle) in handles {
         match handle.await {
             Ok(result) => results.push((index, result)),
@@ -144,18 +300,18 @@ async fn main() -> Result<()> {
 
     // Build summary
     for (_, result) in results {
-        if let Some((character, is_same)) = result {
+        if let Some((character, is_same, distance)) = result {
             if is_same {
-                summary_builder.add_same(character);
+                summary_builder.add_same(character, distance);
             } else {
-                summary_builder.add_different(character);
+                summary_builder.add_different(character, distance);
             }
         }
     }
 
     // Generate and save summary
     let summary = summary_builder.build();
-    
+
     println!("\nComparison complete!");
     println!("  Total characters: {}", summary.summary.total_characters);
     println!("  Same: {}", summary.summary.same);

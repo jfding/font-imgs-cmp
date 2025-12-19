@@ -5,6 +5,8 @@ use chrono::Utc;
 pub struct CharacterInfo {
     pub char: String,
     pub code_point: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,23 +51,25 @@ impl SummaryBuilder {
         }
     }
 
-    pub fn add_same(&mut self, character: char) {
+    pub fn add_same(&mut self, character: char, distance: Option<u32>) {
         self.same_characters.push(CharacterInfo {
             char: character.to_string(),
             code_point: format!("U+{:04X}", character as u32),
+            distance,
         });
     }
 
-    pub fn add_different(&mut self, character: char) {
+    pub fn add_different(&mut self, character: char, distance: Option<u32>) {
         self.different_characters.push(CharacterInfo {
             char: character.to_string(),
             code_point: format!("U+{:04X}", character as u32),
+            distance,
         });
     }
 
     pub fn build(self) -> ComparisonSummary {
         let total = self.same_characters.len() + self.different_characters.len();
-        
+
         ComparisonSummary {
             metadata: Metadata {
                 timestamp: Utc::now().to_rfc3339(),
