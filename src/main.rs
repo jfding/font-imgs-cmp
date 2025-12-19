@@ -1,5 +1,6 @@
 mod api;
 mod comparison;
+mod html_generator;
 mod summary;
 mod unicode;
 
@@ -54,6 +55,11 @@ struct Args {
     /// If not provided, images are not cached
     #[arg(long)]
     cache_dir: Option<String>,
+
+    /// Output directory for static website
+    /// If provided, generates an HTML website with comparison results and images
+    #[arg(long)]
+    website_dir: Option<String>,
 }
 
 /// Parse a single unicode value string into a u32 code point
@@ -324,6 +330,20 @@ async fn main() -> Result<()> {
         .context(format!("Failed to write output file: {}", args.output))?;
 
     println!("\nResults saved to: {}", args.output);
+
+    // Generate website if requested
+    if let Some(ref website_dir) = args.website_dir {
+        println!("\nGenerating static website...");
+        let cache_dir = args.cache_dir.as_ref().map(|s| PathBuf::from(s));
+        let html_gen = html_generator::HtmlGenerator::new(
+            PathBuf::from(website_dir),
+            cache_dir,
+        );
+        html_gen.generate(&summary)
+            .context("Failed to generate website")?;
+        println!("Website generated at: {}", website_dir);
+        println!("  Open {}/index.html in your browser to view the results", website_dir);
+    }
 
     Ok(())
 }
