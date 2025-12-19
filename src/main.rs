@@ -354,12 +354,14 @@ async fn main() -> Result<()> {
         let cache_dir = args.cache_dir.as_ref().map(|s| PathBuf::from(s));
         let html_gen = html_generator::HtmlGenerator::new(
             PathBuf::from(website_dir),
+            &args.hash_alg,
             cache_dir,
         );
         html_gen.generate(&summary)
             .context("Failed to generate website")?;
         println!("Website generated at: {}", website_dir);
-        println!("  Open {}/index.html in your browser to view the results", website_dir);
+        println!("  Hash algorithm report: {}/{}/index.html", website_dir, args.hash_alg.to_lowercase().replace("_", "-").replace(" ", "-"));
+        println!("  Top-level index: {}/index.html", website_dir);
     }
 
     Ok(())
