@@ -3,6 +3,10 @@ name = "cmp-font-pics"
 version = "0.1.0"
 edition = "2021"
 
+[[bin]]
+name = "hash-image"
+path = "src/bin/hash_image.rs"
+
 [dependencies]
 anyhow = "1.0.100"
 chrono = "0.4.42"
