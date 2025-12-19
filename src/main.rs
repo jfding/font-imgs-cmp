@@ -6,6 +6,7 @@ mod unicode;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use img_hash::HashAlg;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -60,6 +61,11 @@ struct Args {
     /// If provided, generates an HTML website with comparison results and images
     #[arg(long)]
     website_dir: Option<String>,
+
+    /// Hash algorithm to use for image comparison
+    /// Options: mean, gradient, vert-gradient, double-gradient, blockhash
+    #[arg(long, default_value = "blockhash")]
+    hash_alg: String,
 }
 
 /// Parse a single unicode value string into a u32 code point
@@ -146,10 +152,21 @@ fn parse_unicode_range(s: &str) -> Result<Vec<u32>> {
 async fn main() -> Result<()> {
     let args = Args::parse();
 
+    // Parse hash algorithm
+    let hash_alg = match args.hash_alg.to_lowercase().as_str() {
+        "mean" => HashAlg::Mean,
+        "gradient" => HashAlg::Gradient,
+        "vert-gradient" | "vertgradient" => HashAlg::VertGradient,
+        "double-gradient" | "doublegradient" => HashAlg::DoubleGradient,
+        "blockhash" => HashAlg::Blockhash,
+        _ => anyhow::bail!("Unknown hash algorithm: {}. Use: mean, gradient, vert-gradient, double-gradient, or blockhash", args.hash_alg),
+    };
+
     println!("Starting font comparison:");
     println!("  Font 1: {}", args.font1);
     println!("  Font 2: {}", args.font2);
     println!("  Threshold: {}", args.threshold);
+    println!("  Hash algorithm: {}", args.hash_alg);
     println!("  API URL: {}", args.api_url);
     println!("  Output: {}", args.output);
     println!("  Concurrency: {}", args.concurrency);
@@ -161,7 +178,7 @@ async fn main() -> Result<()> {
     // Initialize components
     let cache_dir = args.cache_dir.as_ref().map(|s| PathBuf::from(s));
     let api_client = Arc::new(api::ApiClient::with_cache(args.api_url.clone(), cache_dir)?);
-    let comparator = Arc::new(comparison::ImageComparator::new());
+    let comparator = Arc::new(comparison::ImageComparator::new(hash_alg));
     let mut summary_builder = summary::SummaryBuilder::new(
         args.font1.clone(),
         args.font2.clone(),

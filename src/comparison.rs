@@ -6,9 +6,9 @@ pub struct ImageComparator {
 }
 
 impl ImageComparator {
-    pub fn new() -> Self {
+    pub fn new(hash_alg: HashAlg) -> Self {
         Self {
-            hasher_config: HasherConfig::new().hash_alg(HashAlg::DoubleGradient),
+            hasher_config: HasherConfig::new().hash_alg(hash_alg),
         }
     }
 
@@ -70,7 +70,7 @@ impl ImageComparator {
 
 impl Default for ImageComparator {
     fn default() -> Self {
-        Self::new()
+        Self::new(HashAlg::Blockhash)
     }
 }
 
