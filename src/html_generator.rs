@@ -16,7 +16,7 @@ impl HtmlGenerator {
         // Normalize hash algorithm name to directory-safe name
         let hash_alg_name = normalize_hash_alg_name(hash_alg);
         let hash_alg_dir = base_output_dir.join(&hash_alg_name);
-        
+
         Self {
             base_output_dir,
             hash_alg_dir,
@@ -41,8 +41,11 @@ impl HtmlGenerator {
             self.copy_images(cache_dir, &images_dir, &summary)?;
         }
 
+        // Copy assets directory to output
+        self.copy_assets()?;
+
         // Generate HTML for this hash algorithm
-        let html = self.generate_html(summary);
+        let html = self.generate_html(summary)?;
         let html_path = self.hash_alg_dir.join("index.html");
         fs::write(&html_path, html)
             .context(format!("Failed to write HTML file: {:?}", html_path))?;
@@ -85,7 +88,7 @@ impl HtmlGenerator {
         // Remove existing entry for this hash algorithm if it exists
         existing_reports.retain(|r| r.hash_alg != self.hash_alg_name);
         existing_reports.push(report_info);
-        
+
         // Sort by hash algorithm name
         existing_reports.sort_by(|a, b| a.hash_alg.cmp(&b.hash_alg));
 
@@ -362,268 +365,89 @@ impl HtmlGenerator {
         Ok(())
     }
 
+    /// Copy assets directory to output
+    fn copy_assets(&self) -> Result<()> {
+        let assets_src = PathBuf::from("assets");
+        let assets_dest = self.hash_alg_dir.join("assets");
+
+        if !assets_src.exists() {
+            anyhow::bail!("Assets directory not found at: {:?}", assets_src);
+        }
+
+        // Create assets directory in output
+        fs::create_dir_all(&assets_dest)
+            .context(format!("Failed to create assets directory: {:?}", assets_dest))?;
+
+        // Copy CSS file
+        let css_src = assets_src.join("style.css");
+        let css_dest = assets_dest.join("style.css");
+        if css_src.exists() {
+            fs::copy(&css_src, &css_dest)
+                .context(format!("Failed to copy CSS file: {:?}", css_src))?;
+        }
+
+        Ok(())
+    }
+
     /// Generate HTML content
-    fn generate_html(&self, summary: &ComparisonSummary) -> String {
+    fn generate_html(&self, summary: &ComparisonSummary) -> Result<String> {
         let font1 = &summary.metadata.font1;
         let font2 = &summary.metadata.font2;
         let timestamp = &summary.metadata.timestamp;
         let hash_alg_display = &self.hash_alg_name;
 
-        format!(r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Font Comparison: {} vs {} ({})</title>
-    <style>
-        * {{
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }}
+        // Get all characters (use all_characters if available, otherwise combine same and different)
+        let all_chars: Vec<&crate::summary::CharacterInfo> = if let Some(ref all) = summary.all_characters {
+            all.iter().collect()
+        } else {
+            summary.same_characters.iter()
+                .chain(summary.different_characters.iter())
+                .collect()
+        };
 
-        body {{
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            min-height: 100vh;
-            padding: 20px;
-            color: #333;
-        }}
+        // Serialize characters data for JavaScript
+        let characters_json = serde_json::to_string(&all_chars).unwrap_or_else(|_| "[]".to_string());
+        let initial_threshold = summary.metadata.initial_threshold.unwrap_or(10);
 
-        .container {{
-            max-width: 1400px;
-            margin: 0 auto;
-            background: white;
-            border-radius: 12px;
-            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-            overflow: hidden;
-        }}
+        // Load template HTML
+        let template_path = PathBuf::from("assets/template.html");
+        let template = fs::read_to_string(&template_path)
+            .context(format!("Failed to read template file: {:?}", template_path))?;
 
-        .header {{
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 40px;
-            text-align: center;
-        }}
+        // Load JavaScript template
+        let script_template_path = PathBuf::from("assets/script.js");
+        let script_template = fs::read_to_string(&script_template_path)
+            .context(format!("Failed to read script template: {:?}", script_template_path))?;
 
-        .header h1 {{
-            font-size: 2.5em;
-            margin-bottom: 10px;
-            font-weight: 700;
-        }}
+        // Inject data into JavaScript
+        let script = script_template
+            .replace("__CHARACTERS_DATA__", &characters_json)
+            .replace("__FONT1__", font1)
+            .replace("__FONT2__", font2)
+            .replace("__INITIAL_THRESHOLD__", &initial_threshold.to_string());
 
-        .header .subtitle {{
-            font-size: 1.2em;
-            opacity: 0.9;
-        }}
+        // Write script to assets directory
+        let assets_dir = self.hash_alg_dir.join("assets");
+        fs::create_dir_all(&assets_dir)
+            .context(format!("Failed to create assets directory: {:?}", assets_dir))?;
+        let script_path = assets_dir.join("script.js");
+        fs::write(&script_path, &script)
+            .context(format!("Failed to write script file: {:?}", script_path))?;
 
-        .header .meta {{
-            margin-top: 20px;
-            font-size: 0.9em;
-            opacity: 0.8;
-        }}
+        // Replace placeholders in HTML template
+        let html = template
+            .replace("__FONT1__", font1)
+            .replace("__FONT2__", font2)
+            .replace("__HASH_ALG__", hash_alg_display)
+            .replace("__TIMESTAMP__", timestamp)
+            .replace("__TOTAL__", &summary.summary.total_characters.to_string())
+            .replace("__SAME__", &summary.summary.same.to_string())
+            .replace("__DIFFERENT__", &summary.summary.different.to_string())
+            .replace("__INITIAL_THRESHOLD__", &initial_threshold.to_string());
 
-        .stats {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 20px;
-            padding: 40px;
-            background: #f8f9fa;
-        }}
-
-        .stat-card {{
-            background: white;
-            padding: 25px;
-            border-radius: 8px;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
-            text-align: center;
-            transition: transform 0.2s;
-        }}
-
-        .stat-card:hover {{
-            transform: translateY(-5px);
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
-        }}
-
-        .stat-value {{
-            font-size: 2.5em;
-            font-weight: 700;
-            color: #667eea;
-            margin-bottom: 5px;
-        }}
-
-        .stat-label {{
-            font-size: 0.9em;
-            color: #666;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-        }}
-
-        .content {{
-            padding: 40px;
-        }}
-
-        .section {{
-            margin-bottom: 50px;
-        }}
-
-        .section-title {{
-            font-size: 1.8em;
-            margin-bottom: 25px;
-            color: #333;
-            border-bottom: 3px solid #667eea;
-            padding-bottom: 10px;
-        }}
-
-        .characters-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-            gap: 25px;
-        }}
-
-        .character-card {{
-            background: #f8f9fa;
-            border-radius: 8px;
-            padding: 20px;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
-            transition: transform 0.2s, box-shadow 0.2s;
-        }}
-
-        .character-card:hover {{
-            transform: translateY(-3px);
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
-        }}
-
-        .character-info {{
-            text-align: center;
-            margin-bottom: 15px;
-        }}
-
-        .character-char {{
-            font-size: 3em;
-            font-weight: 700;
-            margin-bottom: 5px;
-            color: #333;
-        }}
-
-        .character-code {{
-            font-size: 0.9em;
-            color: #666;
-            font-family: 'Courier New', monospace;
-        }}
-
-        .character-distance {{
-            font-size: 0.85em;
-            color: #888;
-            margin-top: 5px;
-        }}
-
-        .images-container {{
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 15px;
-            margin-top: 15px;
-        }}
-
-        .image-wrapper {{
-            text-align: center;
-        }}
-
-        .image-wrapper img {{
-            max-width: 100%;
-            height: auto;
-            border-radius: 4px;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-            background: white;
-            padding: 5px;
-        }}
-
-        .image-label {{
-            font-size: 0.75em;
-            color: #666;
-            margin-top: 5px;
-            font-weight: 600;
-        }}
-
-        .same-section .character-card {{
-            border-left: 4px solid #28a745;
-        }}
-
-        .different-section .character-card {{
-            border-left: 4px solid #dc3545;
-        }}
-
-        .empty-message {{
-            text-align: center;
-            padding: 40px;
-            color: #888;
-            font-size: 1.1em;
-        }}
-
-        @media (max-width: 768px) {{
-            .header h1 {{
-                font-size: 1.8em;
-            }}
-
-            .characters-grid {{
-                grid-template-columns: 1fr;
-            }}
-
-            .images-container {{
-                grid-template-columns: 1fr;
-            }}
-        }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Font Comparison Report</h1>
-            <div class="subtitle">{} vs {} <span style="opacity: 0.8;">({})</span></div>
-            <div class="meta">Generated: {}</div>
-        </div>
-
-        <div class="stats">
-            <div class="stat-card">
-                <div class="stat-value">{}</div>
-                <div class="stat-label">Total Characters</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-value" style="color: #28a745;">{}</div>
-                <div class="stat-label">Same</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-value" style="color: #dc3545;">{}</div>
-                <div class="stat-label">Different</div>
-            </div>
-        </div>
-
-        <div class="content">
-            <div class="section different-section">
-                <h2 class="section-title">Different Characters ({})</h2>
-                {}
-            </div>
-
-            <div class="section same-section">
-                <h2 class="section-title">Same Characters ({})</h2>
-                {}
-            </div>
-        </div>
-    </div>
-</body>
-</html>"#,
-            font1, font2, hash_alg_display,
-            font1, font2, hash_alg_display,
-            timestamp,
-            summary.summary.total_characters,
-            summary.summary.same,
-            summary.summary.different,
-            summary.different_characters.len(),
-            self.generate_character_cards(&summary.different_characters, font1, font2),
-            summary.same_characters.len(),
-            self.generate_character_cards(&summary.same_characters, font1, font2),
-        )
+        Ok(html)
     }
+
 
     /// Generate HTML for character cards
     fn generate_character_cards(

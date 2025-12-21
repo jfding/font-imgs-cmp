@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use chrono::Utc;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CharacterInfo {
     pub char: String,
     pub code_point: String,
@@ -15,6 +15,8 @@ pub struct Metadata {
     pub font1: String,
     pub font2: String,
     pub api_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_threshold: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -30,6 +32,9 @@ pub struct ComparisonSummary {
     pub summary: SummaryStats,
     pub same_characters: Vec<CharacterInfo>,
     pub different_characters: Vec<CharacterInfo>,
+    /// All characters with their distances, for dynamic threshold filtering
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all_characters: Option<Vec<CharacterInfo>>,
 }
 
 pub struct SummaryBuilder {
@@ -38,6 +43,7 @@ pub struct SummaryBuilder {
     api_url: String,
     same_characters: Vec<CharacterInfo>,
     different_characters: Vec<CharacterInfo>,
+    all_characters: Vec<CharacterInfo>,
 }
 
 impl SummaryBuilder {
@@ -48,26 +54,31 @@ impl SummaryBuilder {
             api_url,
             same_characters: Vec::new(),
             different_characters: Vec::new(),
+            all_characters: Vec::new(),
         }
     }
 
     pub fn add_same(&mut self, character: char, distance: Option<u32>) {
-        self.same_characters.push(CharacterInfo {
+        let char_info = CharacterInfo {
             char: character.to_string(),
             code_point: format!("U+{:04X}", character as u32),
             distance,
-        });
+        };
+        self.same_characters.push(char_info.clone());
+        self.all_characters.push(char_info);
     }
 
     pub fn add_different(&mut self, character: char, distance: Option<u32>) {
-        self.different_characters.push(CharacterInfo {
+        let char_info = CharacterInfo {
             char: character.to_string(),
             code_point: format!("U+{:04X}", character as u32),
             distance,
-        });
+        };
+        self.different_characters.push(char_info.clone());
+        self.all_characters.push(char_info);
     }
 
-    pub fn build(self) -> ComparisonSummary {
+    pub fn build(self, initial_threshold: Option<u32>) -> ComparisonSummary {
         let total = self.same_characters.len() + self.different_characters.len();
 
         ComparisonSummary {
@@ -76,6 +87,7 @@ impl SummaryBuilder {
                 font1: self.font1,
                 font2: self.font2,
                 api_url: self.api_url,
+                initial_threshold,
             },
             summary: SummaryStats {
                 total_characters: total,
@@ -84,6 +96,7 @@ impl SummaryBuilder {
             },
             same_characters: self.same_characters,
             different_characters: self.different_characters,
+            all_characters: Some(self.all_characters),
         }
     }
 }

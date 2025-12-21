@@ -333,7 +333,7 @@ async fn main() -> Result<()> {
     }
 
     // Generate and save summary
-    let summary = summary_builder.build();
+    let summary = summary_builder.build(Some(args.threshold));
 
     println!("\nComparison complete!");
     println!("  Total characters: {}", summary.summary.total_characters);

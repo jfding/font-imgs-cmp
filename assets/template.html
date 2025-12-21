@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Font Comparison: __FONT1__ vs __FONT2__ (__HASH_ALG__)</title>
+    <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Font Comparison Report</h1>
+            <div class="subtitle">__FONT1__ vs __FONT2__ <span style="opacity: 0.8;">(__HASH_ALG__)</span></div>
+            <div class="meta">Generated: __TIMESTAMP__</div>
+        </div>
+
+        <div class="stats" id="stats">
+            <div class="stat-card">
+                <div class="stat-value" id="stat-total">__TOTAL__</div>
+                <div class="stat-label">Total Characters</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" style="color: #28a745;" id="stat-same">__SAME__</div>
+                <div class="stat-label">Same</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" style="color: #dc3545;" id="stat-different">__DIFFERENT__</div>
+                <div class="stat-label">Different</div>
+            </div>
+        </div>
+
+        <div class="threshold-control">
+            <h3>Adjust Threshold</h3>
+            <div class="threshold-input-group">
+                <div class="threshold-slider-container">
+                    <input type="range" id="threshold-slider" class="threshold-slider" 
+                           min="0" max="100" value="__INITIAL_THRESHOLD__" step="1">
+                </div>
+                <div class="threshold-value-display">
+                    <input type="number" id="threshold-input" min="0" max="100" value="__INITIAL_THRESHOLD__">
+                    <span>Distance ≤ threshold = Same</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="content">
+            <div class="section different-section">
+                <h2 class="section-title">Different Characters (<span id="different-count">__DIFFERENT__</span>)</h2>
+                <div id="different-characters" class="characters-grid"></div>
+            </div>
+
+            <div class="section same-section">
+                <h2 class="section-title">Same Characters (<span id="same-count">__SAME__</span>)</h2>
+                <div id="same-characters" class="characters-grid"></div>
+            </div>
+        </div>
+    </div>
+
+    <script src="assets/script.js"></script>
+</body>
+</html>
