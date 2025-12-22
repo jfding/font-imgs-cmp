@@ -6,7 +6,7 @@ mod unicode;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use img_hash::HashAlg;
+use comparison::HashAlg;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Semaphore;

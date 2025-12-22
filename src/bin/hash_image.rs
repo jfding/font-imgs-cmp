@@ -1,7 +1,25 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use img_hash::{HashAlg, HasherConfig, ImageHash};
+use imghash::{ImageHash, ImageHasher};
+use imghash::average::AverageHasher;
+use imghash::difference::DifferenceHasher;
+use imghash::perceptual::PerceptualHasher;
 use std::path::PathBuf;
+
+/// Hash algorithm enum that maps old algorithm names to imghash equivalents
+#[derive(Clone, Copy, Debug)]
+enum HashAlg {
+    /// Mean hash - maps to Average hash
+    Mean,
+    /// Gradient hash - maps to Difference hash
+    Gradient,
+    /// Vertical gradient hash - maps to Difference hash
+    VertGradient,
+    /// Double gradient hash - maps to Perceptual hash
+    DoubleGradient,
+    /// Blockhash - maps to Average hash (no direct equivalent)
+    Blockhash,
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "hash-image")]
@@ -30,37 +48,37 @@ fn main() -> Result<()> {
         _ => anyhow::bail!("Unknown hash algorithm: {}. Use: mean, gradient, vert-gradient, double-gradient, or blockhash", args.algorithm),
     };
 
-    let hasher_config = HasherConfig::new().hash_alg(hash_alg);
-    let hasher = hasher_config.to_hasher();
-
     // Compute hashes for all images
-    let mut image_hashes: Vec<(PathBuf, ImageHash<_>)> = Vec::new();
+    let mut image_hashes: Vec<(PathBuf, ImageHash)> = Vec::new();
     
     for image_path in &args.images {
         // Load image using the image crate (supports JPEG and other formats)
         let img = image::open(image_path)
             .with_context(|| format!("Failed to open/decode image: {}", image_path.display()))?;
         
-        // Convert to RGB8 format that img_hash can work with
-        let rgb_img = img.to_rgb8();
+        // Hash image using the selected algorithm
+        let hash = match hash_alg {
+            HashAlg::Mean | HashAlg::Blockhash => {
+                let hasher = AverageHasher::default();
+                hasher.hash_from_img(&img)
+            }
+            HashAlg::Gradient | HashAlg::VertGradient => {
+                let hasher = DifferenceHasher::default();
+                hasher.hash_from_img(&img)
+            }
+            HashAlg::DoubleGradient => {
+                let hasher = PerceptualHasher::default();
+                hasher.hash_from_img(&img)
+            }
+        };
         
-        // Convert image::RgbImage to img_hash::image::ImageBuffer
-        let (width, height) = rgb_img.dimensions();
-        let img_hash_buffer = img_hash::image::ImageBuffer::<img_hash::image::Rgb<u8>, _>::from_raw(
-            width,
-            height,
-            rgb_img.into_raw(),
-        )
-        .with_context(|| format!("Failed to convert image to img_hash format: {}", image_path.display()))?;
-        
-        let hash = hasher.hash_image(&img_hash_buffer);
         image_hashes.push((image_path.clone(), hash));
     }
 
     // Print hash strings
     println!("Hash strings:");
     for (path, hash) in &image_hashes {
-        let hash_str = hash.to_base64();
+        let hash_str = hash.encode();
         println!("  {}: {}", path.display(), hash_str);
     }
 
@@ -69,13 +87,24 @@ fn main() -> Result<()> {
         println!("\nDistances between image pairs:");
         for i in 0..image_hashes.len() {
             for j in (i + 1)..image_hashes.len() {
-                let distance = image_hashes[i].1.dist(&image_hashes[j].1);
-                println!(
-                    "  {} <-> {}: {}",
-                    image_hashes[i].0.display(),
-                    image_hashes[j].0.display(),
-                    distance
-                );
+                match image_hashes[i].1.distance(&image_hashes[j].1) {
+                    Ok(distance) => {
+                        println!(
+                            "  {} <-> {}: {}",
+                            image_hashes[i].0.display(),
+                            image_hashes[j].0.display(),
+                            distance
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "  {} <-> {}: Error calculating distance: {}",
+                            image_hashes[i].0.display(),
+                            image_hashes[j].0.display(),
+                            e
+                        );
+                    }
+                }
             }
         }
     }

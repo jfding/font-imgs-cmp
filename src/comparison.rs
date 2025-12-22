@@ -1,37 +1,58 @@
 use anyhow::{Context, Result};
-use img_hash::{HashAlg, HasherConfig};
+use imghash::{ImageHash, ImageHasher};
+use imghash::average::AverageHasher;
+use imghash::difference::DifferenceHasher;
+use imghash::perceptual::PerceptualHasher;
+
+/// Hash algorithm enum that maps old algorithm names to imghash equivalents
+#[derive(Clone, Copy, Debug)]
+pub enum HashAlg {
+    /// Mean hash - maps to Average hash
+    Mean,
+    /// Gradient hash - maps to Difference hash
+    Gradient,
+    /// Vertical gradient hash - maps to Difference hash
+    VertGradient,
+    /// Double gradient hash - maps to Perceptual hash
+    DoubleGradient,
+    /// Blockhash - maps to Average hash (no direct equivalent)
+    Blockhash,
+}
 
 pub struct ImageComparator {
-    hasher_config: HasherConfig,
+    hash_alg: HashAlg,
 }
 
 impl ImageComparator {
     pub fn new(hash_alg: HashAlg) -> Self {
-        Self {
-            hasher_config: HasherConfig::new().hash_alg(hash_alg),
-        }
+        Self { hash_alg }
     }
 
-    /// Convert image bytes to img_hash format
-    /// Handles JPG and other formats by using the image crate first
-    fn convert_to_img_hash_format(&self, img_bytes: &[u8]) -> Result<img_hash::image::ImageBuffer<img_hash::image::Rgb<u8>, Vec<u8>>> {
+    /// Convert image bytes to image::DynamicImage
+    /// Handles JPG and other formats by using the image crate
+    fn load_image(&self, img_bytes: &[u8]) -> Result<image::DynamicImage> {
         // Load image using the image crate (supports JPEG and other formats)
         let img = image::load_from_memory(img_bytes)
             .context("Failed to decode image from bytes")?;
+        Ok(img)
+    }
 
-        // Convert to RGB8 format that img_hash can work with
-        let rgb_img = img.to_rgb8();
-
-        // Convert image::RgbImage to img_hash::image::ImageBuffer
-        let (width, height) = rgb_img.dimensions();
-        let img_hash_buffer = img_hash::image::ImageBuffer::<img_hash::image::Rgb<u8>, _>::from_raw(
-            width,
-            height,
-            rgb_img.into_raw(),
-        )
-        .context("Failed to convert image to img_hash format")?;
-
-        Ok(img_hash_buffer)
+    /// Hash an image using the configured algorithm
+    fn hash_image(&self, img: &image::DynamicImage) -> Result<ImageHash> {
+        match self.hash_alg {
+            HashAlg::Mean | HashAlg::Blockhash => {
+                let hasher = AverageHasher::default();
+                Ok(hasher.hash_from_img(img))
+            }
+            HashAlg::Gradient | HashAlg::VertGradient => {
+                let hasher = DifferenceHasher::default();
+                Ok(hasher.hash_from_img(img))
+            }
+            HashAlg::DoubleGradient => {
+                let hasher = PerceptualHasher::default();
+                Ok(hasher.hash_from_img(img))
+            }
+        }
     }
 
     /// Compares two images and returns the distance value
@@ -40,19 +61,20 @@ impl ImageComparator {
         img1_bytes: &[u8],
         img2_bytes: &[u8],
     ) -> Result<u32> {
-        // Decode and convert images to img_hash format
-        let img1 = self.convert_to_img_hash_format(img1_bytes)
+        // Decode images
+        let img1 = self.load_image(img1_bytes)
             .context("Failed to decode first image")?;
-        let img2 = self.convert_to_img_hash_format(img2_bytes)
+        let img2 = self.load_image(img2_bytes)
             .context("Failed to decode second image")?;
 
-        let hasher = self.hasher_config.to_hasher();
-        let hash1 = hasher.hash_image(&img1);
-        let hash2 = hasher.hash_image(&img2);
+        let hash1 = self.hash_image(&img1)?;
+        let hash2 = self.hash_image(&img2)?;
 
-        let distance = hash1.dist(&hash2);
+        let distance = hash1.distance(&hash2)
+            .map_err(|e| anyhow::anyhow!("Failed to calculate distance: {}", e))?;
 
-        Ok(distance)
+        // Convert usize to u32 (distance should be small enough)
+        Ok(distance as u32)
     }
 
     /// Compares two images with a configurable threshold
