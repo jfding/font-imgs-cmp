@@ -106,19 +106,33 @@ impl ImageComparator {
     /// SSIM (Structural Similarity Index) measures perceptual similarity
     /// Returns a value between 0.0 and 1.0, where 1.0 means identical
     fn calculate_ssim(&self, img1: &image::DynamicImage, img2: &image::DynamicImage) -> Result<f64> {
-        // Ensure images are the same size
+        // Get image dimensions
         let (w1, h1) = img1.dimensions();
         let (w2, h2) = img2.dimensions();
-        if w1 != w2 || h1 != h2 {
-            anyhow::bail!("Images must have the same dimensions for SSIM comparison");
-        }
+
+        // Resize images if they have different dimensions
+        let (img1_resized, img2_resized) = if w1 != w2 || h1 != h2 {
+            // Determine the target size - use the larger dimensions to preserve detail
+            let target_width = w1.max(w2);
+            let target_height = h1.max(h2);
+
+            // Resize both images to the same dimensions
+            let resized_img1 = img1.resize_exact(target_width, target_height, image::imageops::Lanczos3);
+            let resized_img2 = img2.resize_exact(target_width, target_height, image::imageops::Lanczos3);
+
+            (resized_img1, resized_img2)
+        } else {
+            // Images already have the same dimensions
+            (img1.clone(), img2.clone())
+        };
 
         // Convert to grayscale
-        let img1_gray = img1.to_luma8();
-        let img2_gray = img2.to_luma8();
+        let img1_gray = img1_resized.to_luma8();
+        let img2_gray = img2_resized.to_luma8();
 
-        let width = w1 as usize;
-        let height = h1 as usize;
+        let (width, height) = img1_resized.dimensions();
+        let width = width as usize;
+        let height = height as usize;
         let n = (width * height) as f64;
 
         // Calculate means
@@ -168,19 +182,33 @@ impl ImageComparator {
     /// Calculate MSE between two images
     /// MSE (Mean Squared Error) measures pixel-level differences
     fn calculate_mse(&self, img1: &image::DynamicImage, img2: &image::DynamicImage) -> Result<f64> {
-        // Ensure images are the same size
+        // Get image dimensions
         let (w1, h1) = img1.dimensions();
         let (w2, h2) = img2.dimensions();
-        if w1 != w2 || h1 != h2 {
-            anyhow::bail!("Images must have the same dimensions for MSE comparison");
-        }
+
+        // Resize images if they have different dimensions
+        let (img1_resized, img2_resized) = if w1 != w2 || h1 != h2 {
+            // Determine the target size - use the larger dimensions to preserve detail
+            let target_width = w1.max(w2);
+            let target_height = h1.max(h2);
+
+            // Resize both images to the same dimensions
+            let resized_img1 = img1.resize_exact(target_width, target_height, image::imageops::Lanczos3);
+            let resized_img2 = img2.resize_exact(target_width, target_height, image::imageops::Lanczos3);
+
+            (resized_img1, resized_img2)
+        } else {
+            // Images already have the same dimensions
+            (img1.clone(), img2.clone())
+        };
 
         // Convert to RGB
-        let img1_rgb = img1.to_rgb8();
-        let img2_rgb = img2.to_rgb8();
+        let img1_rgb = img1_resized.to_rgb8();
+        let img2_rgb = img2_resized.to_rgb8();
 
-        let width = w1 as usize;
-        let height = h1 as usize;
+        let (width, height) = img1_resized.dimensions();
+        let width = width as usize;
+        let height = height as usize;
         let n = (width * height) as f64;
 
         // Calculate MSE manually
@@ -204,15 +232,28 @@ impl ImageComparator {
     /// PSNR (Peak Signal-to-Noise Ratio) is derived from MSE
     /// Returns dB value, typically 20-50 dB for similar images
     fn calculate_psnr(&self, img1: &image::DynamicImage, img2: &image::DynamicImage) -> Result<f64> {
-        // Ensure images are the same size
+        // Get image dimensions
         let (w1, h1) = img1.dimensions();
         let (w2, h2) = img2.dimensions();
-        if w1 != w2 || h1 != h2 {
-            anyhow::bail!("Images must have the same dimensions for PSNR comparison");
-        }
+
+        // Resize images if they have different dimensions
+        let (img1_resized, img2_resized) = if w1 != w2 || h1 != h2 {
+            // Determine the target size - use the larger dimensions to preserve detail
+            let target_width = w1.max(w2);
+            let target_height = h1.max(h2);
+
+            // Resize both images to the same dimensions
+            let resized_img1 = img1.resize_exact(target_width, target_height, image::imageops::Lanczos3);
+            let resized_img2 = img2.resize_exact(target_width, target_height, image::imageops::Lanczos3);
+
+            (resized_img1, resized_img2)
+        } else {
+            // Images already have the same dimensions
+            (img1.clone(), img2.clone())
+        };
 
         // Calculate MSE first
-        let mse = self.calculate_mse(img1, img2)?;
+        let mse = self.calculate_mse(&img1_resized, &img2_resized)?;
 
         // PSNR = 20 * log10(MAX) - 10 * log10(MSE)
         // For 8-bit images, MAX = 255

@@ -63,7 +63,7 @@ struct Args {
     website_dir: Option<String>,
 
     /// Hash algorithm to use for image comparison
-    /// Options: mean, gradient, vert-gradient, double-gradient, blockhash
+    /// Options: mean, gradient, vert-gradient, double-gradient, blockhash, ssim, mse, or psnr
     #[arg(long, default_value = "blockhash")]
     hash_alg: String,
 }
