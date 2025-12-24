@@ -335,3 +335,124 @@ impl Default for ImageComparator {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ssim_different_sizes() {
+        // Create two identical images with different sizes using the image crate
+        let img1 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
+        let img2 = image::ImageBuffer::from_pixel(20, 20, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 20x20 red
+
+        // Save them to memory as PNG
+        let mut img1_bytes = Vec::new();
+        let mut cursor1 = std::io::Cursor::new(&mut img1_bytes);
+        img1.write_to(&mut cursor1, image::ImageFormat::Png).unwrap();
+
+        let mut img2_bytes = Vec::new();
+        let mut cursor2 = std::io::Cursor::new(&mut img2_bytes);
+        img2.write_to(&mut cursor2, image::ImageFormat::Png).unwrap();
+
+        // Create comparator with SSIM
+        let comparator = ImageComparator::new(ComparisonMethod::Ssim);
+
+        // This should now work without error (previously would fail)
+        let result = comparator.compare_images_distance(&img1_bytes, &img2_bytes);
+
+        assert!(result.is_ok(), "SSIM comparison should work with different sized images");
+
+        let distance = result.unwrap();
+        // Since the images are identical in color, the distance should be low (0-10000 range, lower is more similar)
+        println!("SSIM distance for same-color images: {}", distance);
+        assert!(distance <= 5000, "Distance should be relatively low for similar images");
+    }
+
+    #[test]
+    fn test_mse_different_sizes() {
+        // Create two identical images with different sizes
+        let img1 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
+        let img2 = image::ImageBuffer::from_pixel(20, 20, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 20x20 red
+
+        // Save them to memory as PNG
+        let mut img1_bytes = Vec::new();
+        let mut cursor1 = std::io::Cursor::new(&mut img1_bytes);
+        img1.write_to(&mut cursor1, image::ImageFormat::Png).unwrap();
+
+        let mut img2_bytes = Vec::new();
+        let mut cursor2 = std::io::Cursor::new(&mut img2_bytes);
+        img2.write_to(&mut cursor2, image::ImageFormat::Png).unwrap();
+
+        // Create comparator with MSE
+        let comparator = ImageComparator::new(ComparisonMethod::Mse);
+
+        // This should now work without error (previously would fail)
+        let result = comparator.compare_images_distance(&img1_bytes, &img2_bytes);
+
+        assert!(result.is_ok(), "MSE comparison should work with different sized images");
+
+        let distance = result.unwrap();
+        // Since the images are identical in color, the distance should be low
+        println!("MSE distance for same-color images: {}", distance);
+        assert!(distance < 1000, "Distance should be low for similar images");
+    }
+
+    #[test]
+    fn test_psnr_different_sizes() {
+        // Create two identical images with different sizes
+        let img1 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
+        let img2 = image::ImageBuffer::from_pixel(20, 20, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 20x20 red
+
+        // Save them to memory as PNG
+        let mut img1_bytes = Vec::new();
+        let mut cursor1 = std::io::Cursor::new(&mut img1_bytes);
+        img1.write_to(&mut cursor1, image::ImageFormat::Png).unwrap();
+
+        let mut img2_bytes = Vec::new();
+        let mut cursor2 = std::io::Cursor::new(&mut img2_bytes);
+        img2.write_to(&mut cursor2, image::ImageFormat::Png).unwrap();
+
+        // Create comparator with PSNR
+        let comparator = ImageComparator::new(ComparisonMethod::Psnr);
+
+        // This should now work without error (previously would fail)
+        let result = comparator.compare_images_distance(&img1_bytes, &img2_bytes);
+
+        assert!(result.is_ok(), "PSNR comparison should work with different sized images");
+
+        let distance = result.unwrap();
+        // Since the images are identical in color, the distance should be low
+        println!("PSNR distance for same-color images: {}", distance);
+        assert!(distance < 1000, "Distance should be low for similar images");
+    }
+
+    #[test]
+    fn test_comparison_same_size_still_works() {
+        // Create two identical images with the same size
+        let img1 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
+        let img2 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
+
+        // Save them to memory as PNG
+        let mut img1_bytes = Vec::new();
+        let mut cursor1 = std::io::Cursor::new(&mut img1_bytes);
+        img1.write_to(&mut cursor1, image::ImageFormat::Png).unwrap();
+
+        let mut img2_bytes = Vec::new();
+        let mut cursor2 = std::io::Cursor::new(&mut img2_bytes);
+        img2.write_to(&mut cursor2, image::ImageFormat::Png).unwrap();
+
+        // Test all comparison methods
+        let methods = [
+            ComparisonMethod::Ssim,
+            ComparisonMethod::Mse,
+            ComparisonMethod::Psnr,
+        ];
+
+        for method in methods {
+            let comparator = ImageComparator::new(method);
+            let result = comparator.compare_images_distance(&img1_bytes, &img2_bytes);
+            assert!(result.is_ok(), "Comparison should work for same sized images with {:?}", method);
+        }
+    }
+}
+
