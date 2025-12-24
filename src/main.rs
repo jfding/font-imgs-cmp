@@ -6,7 +6,7 @@ mod unicode;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use comparison::HashAlg;
+use comparison::ComparisonMethod;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -152,14 +152,22 @@ fn parse_unicode_range(s: &str) -> Result<Vec<u32>> {
 async fn main() -> Result<()> {
     let args = Args::parse();
 
-    // Parse hash algorithm
-    let hash_alg = match args.hash_alg.to_lowercase().as_str() {
-        "mean" => HashAlg::Mean,
-        "gradient" => HashAlg::Gradient,
-        "vert-gradient" | "vertgradient" => HashAlg::VertGradient,
-        "double-gradient" | "doublegradient" => HashAlg::DoubleGradient,
-        "blockhash" => HashAlg::Blockhash,
-        _ => anyhow::bail!("Unknown hash algorithm: {}. Use: mean, gradient, vert-gradient, double-gradient, or blockhash", args.hash_alg),
+    // Parse comparison method
+    let comparison_method = match args.hash_alg.to_lowercase().as_str() {
+        // Hash-based methods (backward compatible)
+        "mean" => ComparisonMethod::Mean,
+        "gradient" => ComparisonMethod::Gradient,
+        "vert-gradient" | "vertgradient" => ComparisonMethod::VertGradient,
+        "double-gradient" | "doublegradient" => ComparisonMethod::DoubleGradient,
+        "blockhash" => ComparisonMethod::Blockhash,
+        // Metric-based methods (recommended for font comparison)
+        "ssim" => ComparisonMethod::Ssim,
+        "mse" => ComparisonMethod::Mse,
+        "psnr" => ComparisonMethod::Psnr,
+        _ => anyhow::bail!(
+            "Unknown comparison method: {}. Use: mean, gradient, vert-gradient, double-gradient, blockhash, ssim, mse, or psnr",
+            args.hash_alg
+        ),
     };
 
     println!("Starting font comparison:");
@@ -178,7 +186,7 @@ async fn main() -> Result<()> {
     // Initialize components
     let cache_dir = args.cache_dir.as_ref().map(|s| PathBuf::from(s));
     let api_client = Arc::new(api::ApiClient::with_cache(args.api_url.clone(), cache_dir)?);
-    let comparator = Arc::new(comparison::ImageComparator::new(hash_alg));
+    let comparator = Arc::new(comparison::ImageComparator::new(comparison_method));
     let mut summary_builder = summary::SummaryBuilder::new(
         args.font1.clone(),
         args.font2.clone(),
