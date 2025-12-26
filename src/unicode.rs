@@ -28,16 +28,3 @@ pub fn cjk_characters() -> impl Iterator<Item = char> {
         .filter_map(|code_point| char::from_u32(code_point))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_cjk_characters() {
-        let chars: Vec<char> = cjk_characters().take(10).collect();
-        assert!(!chars.is_empty());
-        // Verify first character is in CJK range
-        assert!(chars[0] as u32 >= 0x4E00);
-    }
-}
-

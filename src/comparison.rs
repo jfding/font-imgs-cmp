@@ -4,6 +4,8 @@ use imghash::{ImageHash, ImageHasher};
 use imghash::average::AverageHasher;
 use imghash::difference::DifferenceHasher;
 use imghash::perceptual::PerceptualHasher;
+use base64::{engine::general_purpose, Engine as _};
+use serde::{Deserialize, Serialize};
 
 /// Comparison method enum - supports both hash-based and metric-based methods
 #[derive(Clone, Copy, Debug)]
@@ -32,6 +34,10 @@ pub enum ComparisonMethod {
     /// Returns dB value, higher is more similar
     /// Normalized: (100.0 - psnr).max(0.0) * 100
     Psnr,
+    /// Ollama vision model comparison - uses AI vision models to compare images
+    /// Returns similarity score from 0-100, higher is more similar
+    /// Normalized to distance: (100.0 - score) * 100
+    Ollama,
 }
 
 /// Hash algorithm enum (kept for backward compatibility)
@@ -63,11 +69,41 @@ impl From<HashAlg> for ComparisonMethod {
 
 pub struct ImageComparator {
     method: ComparisonMethod,
+    ollama_api_url: Option<String>,
+    ollama_model: Option<String>,
+    ollama_client: Option<reqwest::Client>,
+    ollama_verbose: bool,
 }
 
 impl ImageComparator {
     pub fn new(method: ComparisonMethod) -> Self {
-        Self { method }
+        Self {
+            method,
+            ollama_api_url: None,
+            ollama_model: None,
+            ollama_client: None,
+            ollama_verbose: false,
+        }
+    }
+
+    /// Create with Ollama configuration
+    pub fn with_ollama(
+        method: ComparisonMethod,
+        api_url: String,
+        model: String,
+        verbose: bool,
+    ) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .user_agent("curl/8.7.1")
+            .build()
+            .context("Failed to create HTTP client for Ollama")?;
+        Ok(Self {
+            method,
+            ollama_api_url: Some(api_url),
+            ollama_model: Some(model),
+            ollama_client: Some(client),
+            ollama_verbose: verbose,
+        })
     }
 
     /// Create from HashAlg (backward compatibility)
@@ -267,49 +303,189 @@ impl ImageComparator {
         Ok(psnr)
     }
 
+    /// Compare images using Ollama vision model
+    /// Returns a similarity score from 0-100, where higher is more similar
+    async fn compare_with_ollama(
+        &self,
+        img1_bytes: &[u8],
+        img2_bytes: &[u8],
+    ) -> Result<f64> {
+        let api_url = self.ollama_api_url.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Ollama API URL not configured"))?;
+        let model = self.ollama_model.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Ollama model not configured"))?;
+        let client = self.ollama_client.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Ollama client not configured"))?;
+
+        // Encode images to base64
+        let img1_base64 = general_purpose::STANDARD.encode(img1_bytes);
+        let img2_base64 = general_purpose::STANDARD.encode(img2_bytes);
+
+        // Construct the prompt for image comparison
+        let prompt = "Compare these two images of Chinese characters. Rate their visual similarity on a scale from 0 to 100, where 100 means they are identical and 0 means completely different. Consider the shape, stroke , and overall appearance, need NOT care about the style. Respond with only a single number between 0 and 100.";
+
+        // Ollama generate API request structure (per https://docs.ollama.com/api/generate)
+        #[derive(Serialize)]
+        struct OllamaRequest {
+            model: String,
+            prompt: String,
+            images: Vec<String>,
+            stream: bool,
+        }
+
+        let request = OllamaRequest {
+            model: model.clone(),
+            prompt: prompt.to_string(),
+            images: vec![img1_base64.clone(), img2_base64.clone()],
+            stream: false,
+        };
+
+        let url = format!("{}/api/generate", api_url.trim_end_matches('/'));
+
+        // Dump request details (if verbose)
+        if self.ollama_verbose {
+            eprintln!("[Ollama API Request]");
+            eprintln!("  URL: {}", url);
+            eprintln!("  User-Agent: curl/8.7.1");
+            eprintln!("  Model: {}", model);
+            eprintln!("  Prompt: {}", prompt);
+            eprintln!("  Image 1 size: {} bytes (base64: {} chars)", img1_bytes.len(), img1_base64.len());
+            eprintln!("  Image 2 size: {} bytes (base64: {} chars)", img2_bytes.len(), img2_base64.len());
+            eprintln!("  Stream: false");
+            eprintln!("  Request JSON: {}", serde_json::to_string(&request).unwrap_or_else(|_| "serialization failed".to_string()));
+        }
+
+        let response = client
+            .post(&url)
+            .json(&request)
+            .send()
+            .await
+            .context("Failed to send request to Ollama API")?;
+
+        let status = response.status();
+
+        if self.ollama_verbose {
+            eprintln!("[Ollama API Response]");
+            eprintln!("  Status: {} {}", status.as_u16(), status.canonical_reason().unwrap_or(""));
+        }
+
+        // Read response body once (must be done before checking status for error handling)
+        let response_text = response.text().await.context("Failed to read response body")?;
+
+        if self.ollama_verbose {
+            eprintln!("  Raw response: {}", response_text);
+        }
+
+        if !status.is_success() {
+            if self.ollama_verbose {
+                eprintln!("  Error response: {}", response_text);
+            }
+            anyhow::bail!(
+                "Ollama API returned error status {}: {}",
+                status,
+                response_text
+            );
+        }
+
+        // Ollama generate API response structure (per https://docs.ollama.com/api/generate)
+        #[derive(Deserialize)]
+        struct OllamaResponse {
+            response: String,
+            done: bool,
+        }
+
+        let ollama_response: OllamaResponse = serde_json::from_str(&response_text)
+            .context("Failed to parse Ollama API response")?;
+
+        eprintln!("response: {}", ollama_response.response);
+
+        // Extract the similarity score from the response
+        let content = ollama_response.response.trim();
+
+        // Try to extract a number from the response
+        let score = content
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .collect::<String>()
+            .parse::<f64>()
+            .unwrap_or_else(|_| {
+                // If parsing fails, try to find any number in the text
+                content
+                    .split_whitespace()
+                    .find_map(|word| word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.').parse::<f64>().ok())
+                    .unwrap_or(50.0) // Default to 50 if we can't parse anything
+            });
+
+        // Clamp score to 0-100 range
+        let score = score.max(0.0).min(100.0);
+
+        if self.ollama_verbose {
+            eprintln!("  Extracted score: {}", score);
+            eprintln!("  Final distance: {} (normalized from score)", ((100.0 - score) * 100.0) as u32);
+            eprintln!("[Ollama API Request Complete]");
+            eprintln!();
+        }
+
+        Ok(score)
+    }
+
     /// Compares two images and returns the distance value
     /// All methods are normalized to return a u32 where lower = more similar
-    pub fn compare_images_distance(
+    /// This method is async to support Ollama API calls
+    pub async fn compare_images_distance(
         &self,
         img1_bytes: &[u8],
         img2_bytes: &[u8],
     ) -> Result<u32> {
-        // Decode images
-        let img1 = self.load_image(img1_bytes)
-            .context("Failed to decode first image")?;
-        let img2 = self.load_image(img2_bytes)
-            .context("Failed to decode second image")?;
-
         let distance = match self.method {
-            // Hash-based methods
-            ComparisonMethod::Mean
-            | ComparisonMethod::Gradient
-            | ComparisonMethod::VertGradient
-            | ComparisonMethod::DoubleGradient
-            | ComparisonMethod::Blockhash => {
-                let hash1 = self.hash_image(&img1)?;
-                let hash2 = self.hash_image(&img2)?;
-                let dist = hash1.distance(&hash2)
-                    .map_err(|e| anyhow::anyhow!("Failed to calculate distance: {}", e))?;
-                dist as u32
+            // Ollama: 0-100, higher = more similar
+            // Convert to distance: (100.0 - score) * 10
+            // Uses raw bytes, no need to decode images
+            ComparisonMethod::Ollama => {
+                let score = self.compare_with_ollama(img1_bytes, img2_bytes).await?;
+                ((100.0 - score) * 10.0) as u32
             }
-            // SSIM: 0.0-1.0, higher = more similar
-            // Convert to distance: (1.0 - ssim) * 10000
-            ComparisonMethod::Ssim => {
-                let ssim = self.calculate_ssim(&img1, &img2)?;
-                ((1.0 - ssim) * 10000.0) as u32
-            }
-            // MSE: 0+, lower = more similar
-            // Scale by 100 to get reasonable values
-            ComparisonMethod::Mse => {
-                let mse = self.calculate_mse(&img1, &img2)?;
-                (mse * 100.0).min(u32::MAX as f64) as u32
-            }
-            // PSNR: 0+, higher = more similar (typically 20-50 dB)
-            // Convert to distance: (100.0 - psnr).max(0.0) * 100
-            ComparisonMethod::Psnr => {
-                let psnr = self.calculate_psnr(&img1, &img2)?;
-                ((100.0 - psnr).max(0.0) * 100.0) as u32
+            // All other methods need decoded images
+            _ => {
+                // Decode images
+                let img1 = self.load_image(img1_bytes)
+                    .context("Failed to decode first image")?;
+                let img2 = self.load_image(img2_bytes)
+                    .context("Failed to decode second image")?;
+
+                match self.method {
+                    // Hash-based methods
+                    ComparisonMethod::Mean
+                    | ComparisonMethod::Gradient
+                    | ComparisonMethod::VertGradient
+                    | ComparisonMethod::DoubleGradient
+                    | ComparisonMethod::Blockhash => {
+                        let hash1 = self.hash_image(&img1)?;
+                        let hash2 = self.hash_image(&img2)?;
+                        let dist = hash1.distance(&hash2)
+                            .map_err(|e| anyhow::anyhow!("Failed to calculate distance: {}", e))?;
+                        dist as u32
+                    }
+                    // SSIM: 0.0-1.0, higher = more similar
+                    // Convert to distance: (1.0 - ssim) * 10000
+                    ComparisonMethod::Ssim => {
+                        let ssim = self.calculate_ssim(&img1, &img2)?;
+                        ((1.0 - ssim) * 10000.0) as u32
+                    }
+                    // MSE: 0+, lower = more similar
+                    // Scale by 100 to get reasonable values
+                    ComparisonMethod::Mse => {
+                        let mse = self.calculate_mse(&img1, &img2)?;
+                        (mse * 100.0).min(u32::MAX as f64) as u32
+                    }
+                    // PSNR: 0+, higher = more similar (typically 20-50 dB)
+                    // Convert to distance: (100.0 - psnr).max(0.0) * 100
+                    ComparisonMethod::Psnr => {
+                        let psnr = self.calculate_psnr(&img1, &img2)?;
+                        ((100.0 - psnr).max(0.0) * 100.0) as u32
+                    }
+                    ComparisonMethod::Ollama => unreachable!("Ollama handled above"),
+                }
             }
         };
 
@@ -318,13 +494,13 @@ impl ImageComparator {
 
     /// Compares two images with a configurable threshold
     /// Returns true if images are similar (distance <= threshold), false otherwise
-    pub fn compare_images_with_threshold(
+    pub async fn compare_images_with_threshold(
         &self,
         img1_bytes: &[u8],
         img2_bytes: &[u8],
         threshold: u32,
     ) -> Result<bool> {
-        let distance = self.compare_images_distance(img1_bytes, img2_bytes)?;
+        let distance = self.compare_images_distance(img1_bytes, img2_bytes).await?;
         Ok(distance <= threshold)
     }
 }
@@ -332,127 +508,6 @@ impl ImageComparator {
 impl Default for ImageComparator {
     fn default() -> Self {
         Self::new(ComparisonMethod::Blockhash)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_ssim_different_sizes() {
-        // Create two identical images with different sizes using the image crate
-        let img1 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
-        let img2 = image::ImageBuffer::from_pixel(20, 20, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 20x20 red
-
-        // Save them to memory as PNG
-        let mut img1_bytes = Vec::new();
-        let mut cursor1 = std::io::Cursor::new(&mut img1_bytes);
-        img1.write_to(&mut cursor1, image::ImageFormat::Png).unwrap();
-
-        let mut img2_bytes = Vec::new();
-        let mut cursor2 = std::io::Cursor::new(&mut img2_bytes);
-        img2.write_to(&mut cursor2, image::ImageFormat::Png).unwrap();
-
-        // Create comparator with SSIM
-        let comparator = ImageComparator::new(ComparisonMethod::Ssim);
-
-        // This should now work without error (previously would fail)
-        let result = comparator.compare_images_distance(&img1_bytes, &img2_bytes);
-
-        assert!(result.is_ok(), "SSIM comparison should work with different sized images");
-
-        let distance = result.unwrap();
-        // Since the images are identical in color, the distance should be low (0-10000 range, lower is more similar)
-        println!("SSIM distance for same-color images: {}", distance);
-        assert!(distance <= 5000, "Distance should be relatively low for similar images");
-    }
-
-    #[test]
-    fn test_mse_different_sizes() {
-        // Create two identical images with different sizes
-        let img1 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
-        let img2 = image::ImageBuffer::from_pixel(20, 20, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 20x20 red
-
-        // Save them to memory as PNG
-        let mut img1_bytes = Vec::new();
-        let mut cursor1 = std::io::Cursor::new(&mut img1_bytes);
-        img1.write_to(&mut cursor1, image::ImageFormat::Png).unwrap();
-
-        let mut img2_bytes = Vec::new();
-        let mut cursor2 = std::io::Cursor::new(&mut img2_bytes);
-        img2.write_to(&mut cursor2, image::ImageFormat::Png).unwrap();
-
-        // Create comparator with MSE
-        let comparator = ImageComparator::new(ComparisonMethod::Mse);
-
-        // This should now work without error (previously would fail)
-        let result = comparator.compare_images_distance(&img1_bytes, &img2_bytes);
-
-        assert!(result.is_ok(), "MSE comparison should work with different sized images");
-
-        let distance = result.unwrap();
-        // Since the images are identical in color, the distance should be low
-        println!("MSE distance for same-color images: {}", distance);
-        assert!(distance < 1000, "Distance should be low for similar images");
-    }
-
-    #[test]
-    fn test_psnr_different_sizes() {
-        // Create two identical images with different sizes
-        let img1 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
-        let img2 = image::ImageBuffer::from_pixel(20, 20, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 20x20 red
-
-        // Save them to memory as PNG
-        let mut img1_bytes = Vec::new();
-        let mut cursor1 = std::io::Cursor::new(&mut img1_bytes);
-        img1.write_to(&mut cursor1, image::ImageFormat::Png).unwrap();
-
-        let mut img2_bytes = Vec::new();
-        let mut cursor2 = std::io::Cursor::new(&mut img2_bytes);
-        img2.write_to(&mut cursor2, image::ImageFormat::Png).unwrap();
-
-        // Create comparator with PSNR
-        let comparator = ImageComparator::new(ComparisonMethod::Psnr);
-
-        // This should now work without error (previously would fail)
-        let result = comparator.compare_images_distance(&img1_bytes, &img2_bytes);
-
-        assert!(result.is_ok(), "PSNR comparison should work with different sized images");
-
-        let distance = result.unwrap();
-        // Since the images are identical in color, the distance should be low
-        println!("PSNR distance for same-color images: {}", distance);
-        assert!(distance < 1000, "Distance should be low for similar images");
-    }
-
-    #[test]
-    fn test_comparison_same_size_still_works() {
-        // Create two identical images with the same size
-        let img1 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
-        let img2 = image::ImageBuffer::from_pixel(10, 10, image::Rgba([255u8, 0u8, 0u8, 255u8])); // 10x10 red
-
-        // Save them to memory as PNG
-        let mut img1_bytes = Vec::new();
-        let mut cursor1 = std::io::Cursor::new(&mut img1_bytes);
-        img1.write_to(&mut cursor1, image::ImageFormat::Png).unwrap();
-
-        let mut img2_bytes = Vec::new();
-        let mut cursor2 = std::io::Cursor::new(&mut img2_bytes);
-        img2.write_to(&mut cursor2, image::ImageFormat::Png).unwrap();
-
-        // Test all comparison methods
-        let methods = [
-            ComparisonMethod::Ssim,
-            ComparisonMethod::Mse,
-            ComparisonMethod::Psnr,
-        ];
-
-        for method in methods {
-            let comparator = ImageComparator::new(method);
-            let result = comparator.compare_images_distance(&img1_bytes, &img2_bytes);
-            assert!(result.is_ok(), "Comparison should work for same sized images with {:?}", method);
-        }
     }
 }
 

@@ -63,9 +63,24 @@ struct Args {
     website_dir: Option<String>,
 
     /// Hash algorithm to use for image comparison
-    /// Options: mean, gradient, vert-gradient, double-gradient, blockhash, ssim, mse, or psnr
+    /// Options: mean, gradient, vert-gradient, double-gradient, blockhash, ssim, mse, psnr, or ollama
     #[arg(long, default_value = "blockhash")]
     hash_alg: String,
+
+    /// Ollama API URL (required when using ollama method)
+    /// Default: http://127.0.0.1:11434
+    #[arg(long, default_value = "http://127.0.0.1:11434")]
+    ollama_api_url: String,
+
+    /// Ollama model name (required when using ollama method)
+    /// Examples: llava, bakllava, llava:13b
+    #[arg(long, default_value = "gemma3:12b")]
+    ollama_model: Option<String>,
+
+    /// Enable verbose logging for Ollama API calls
+    /// When enabled, logs all request/response details to stderr
+    #[arg(long)]
+    ollama_verbose: bool,
 }
 
 /// Parse a single unicode value string into a u32 code point
@@ -164,11 +179,22 @@ async fn main() -> Result<()> {
         "ssim" => ComparisonMethod::Ssim,
         "mse" => ComparisonMethod::Mse,
         "psnr" => ComparisonMethod::Psnr,
+        // AI-based methods
+        "ollama" => ComparisonMethod::Ollama,
         _ => anyhow::bail!(
-            "Unknown comparison method: {}. Use: mean, gradient, vert-gradient, double-gradient, blockhash, ssim, mse, or psnr",
+            "Unknown comparison method: {}. Use: mean, gradient, vert-gradient, double-gradient, blockhash, ssim, mse, psnr, or ollama",
             args.hash_alg
         ),
     };
+
+    // Validate Ollama configuration if using Ollama method
+    if matches!(comparison_method, ComparisonMethod::Ollama) {
+        if args.ollama_model.is_none() {
+            anyhow::bail!(
+                "Ollama model is required when using ollama method. Use --ollama-model <model_name>"
+            );
+        }
+    }
 
     println!("Starting font comparison:");
     println!("  Font 1: {}", args.font1);
@@ -186,7 +212,20 @@ async fn main() -> Result<()> {
     // Initialize components
     let cache_dir = args.cache_dir.as_ref().map(|s| PathBuf::from(s));
     let api_client = Arc::new(api::ApiClient::with_cache(args.api_url.clone(), cache_dir)?);
-    let comparator = Arc::new(comparison::ImageComparator::new(comparison_method));
+
+    // Create comparator with appropriate configuration
+    let comparator = if matches!(comparison_method, ComparisonMethod::Ollama) {
+        let model = args.ollama_model.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Ollama model not specified"))?;
+        Arc::new(comparison::ImageComparator::with_ollama(
+            comparison_method,
+            args.ollama_api_url.clone(),
+            model.clone(),
+            args.ollama_verbose,
+        )?)
+    } else {
+        Arc::new(comparison::ImageComparator::new(comparison_method))
+    };
     let mut summary_builder = summary::SummaryBuilder::new(
         args.font1.clone(),
         args.font2.clone(),
@@ -275,7 +314,7 @@ async fn main() -> Result<()> {
 
             match (img1_result, img2_result) {
                 (Ok(img1_bytes), Ok(img2_bytes)) => {
-                    match comparator.compare_images_distance(&img1_bytes, &img2_bytes) {
+                    match comparator.compare_images_distance(&img1_bytes, &img2_bytes).await {
                         Ok(distance) => {
                             let is_same = distance <= threshold;
                             Some((character, is_same, Some(distance)))
@@ -348,13 +387,29 @@ async fn main() -> Result<()> {
     println!("  Same: {}", summary.summary.same);
     println!("  Different: {}", summary.summary.different);
 
+    // Determine JSON output path
+    // If website_dir is provided, save JSON in the hash algorithm subdirectory
+    // Otherwise, use the specified output path
+    let json_output_path = if let Some(ref website_dir) = args.website_dir {
+        // Normalize hash algorithm name to directory-safe name (same as html_generator)
+        let hash_alg_name = args.hash_alg.to_lowercase()
+            .replace("_", "-")
+            .replace(" ", "-");
+        let hash_alg_dir = PathBuf::from(website_dir).join(&hash_alg_name);
+        std::fs::create_dir_all(&hash_alg_dir)
+            .context(format!("Failed to create output directory: {:?}", hash_alg_dir))?;
+        hash_alg_dir.join("comparison_result.json")
+    } else {
+        PathBuf::from(&args.output)
+    };
+
     // Write JSON output
     let json = serde_json::to_string_pretty(&summary)
         .context("Failed to serialize summary to JSON")?;
-    std::fs::write(&args.output, json)
-        .context(format!("Failed to write output file: {}", args.output))?;
+    std::fs::write(&json_output_path, json)
+        .context(format!("Failed to write output file: {:?}", json_output_path))?;
 
-    println!("\nResults saved to: {}", args.output);
+    println!("\nResults saved to: {}", json_output_path.display());
 
     // Generate website if requested
     if let Some(ref website_dir) = args.website_dir {

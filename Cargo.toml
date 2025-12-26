@@ -14,3 +14,4 @@ image = "0.25.9"
 clap = { version = "4.5.53", features = ["derive"] }
 imghash = "1.5.0"
 image-similarity = "0.1.5"
+base64 = "0.22.1"
