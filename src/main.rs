@@ -53,13 +53,13 @@ struct Args {
 
     /// Cache directory to save fetched images
     /// Images are saved with pattern: {unicode_code_point}-{font}.jpg
-    /// If not provided, images are not cached
-    #[arg(long)]
+    /// Default: ./.cache
+    #[arg(long, default_value = "./.cache")]
     cache_dir: Option<String>,
 
     /// Output directory for static website
-    /// If provided, generates an HTML website with comparison results and images
-    #[arg(long)]
+    /// Default: ./.website
+    #[arg(long, default_value = "./.website")]
     website_dir: Option<String>,
 
     /// Hash algorithm to use for image comparison
