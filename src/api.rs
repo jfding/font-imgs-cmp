@@ -10,10 +10,6 @@ pub struct ApiClient {
 }
 
 impl ApiClient {
-    pub fn new(base_url: String) -> Result<Self> {
-        Self::with_cache(base_url, None)
-    }
-
     pub fn with_cache(base_url: String, cache_dir: Option<PathBuf>) -> Result<Self> {
         let client = Client::builder()
             .timeout(Duration::from_secs(30))

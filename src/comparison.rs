@@ -40,33 +40,6 @@ pub enum ComparisonMethod {
     Ollama,
 }
 
-/// Hash algorithm enum (kept for backward compatibility)
-#[derive(Clone, Copy, Debug)]
-pub enum HashAlg {
-    /// Mean hash - maps to Average hash
-    Mean,
-    /// Gradient hash - maps to Difference hash
-    Gradient,
-    /// Vertical gradient hash - maps to Difference hash
-    VertGradient,
-    /// Double gradient hash - maps to Perceptual hash
-    DoubleGradient,
-    /// Blockhash - maps to Average hash (no direct equivalent)
-    Blockhash,
-}
-
-impl From<HashAlg> for ComparisonMethod {
-    fn from(alg: HashAlg) -> Self {
-        match alg {
-            HashAlg::Mean => ComparisonMethod::Mean,
-            HashAlg::Gradient => ComparisonMethod::Gradient,
-            HashAlg::VertGradient => ComparisonMethod::VertGradient,
-            HashAlg::DoubleGradient => ComparisonMethod::DoubleGradient,
-            HashAlg::Blockhash => ComparisonMethod::Blockhash,
-        }
-    }
-}
-
 pub struct ImageComparator {
     method: ComparisonMethod,
     ollama_api_url: Option<String>,
@@ -104,11 +77,6 @@ impl ImageComparator {
             ollama_client: Some(client),
             ollama_verbose: verbose,
         })
-    }
-
-    /// Create from HashAlg (backward compatibility)
-    pub fn from_hash_alg(hash_alg: HashAlg) -> Self {
-        Self::new(hash_alg.into())
     }
 
     /// Convert image bytes to image::DynamicImage
@@ -397,7 +365,7 @@ impl ImageComparator {
         let ollama_response: OllamaResponse = serde_json::from_str(&response_text)
             .context("Failed to parse Ollama API response")?;
 
-        eprintln!("response: {}", ollama_response.response);
+        eprintln!("response: {}, done?: {}", ollama_response.response, ollama_response.done);
 
         // Extract the similarity score from the response
         let content = ollama_response.response.trim();
@@ -417,7 +385,7 @@ impl ImageComparator {
             });
 
         // Clamp score to 0-100 range
-        let score = score.max(0.0).min(100.0);
+        let score = score.clamp(0.0, 100.0);
 
         if self.ollama_verbose {
             eprintln!("  Extracted score: {}", score);
@@ -490,18 +458,6 @@ impl ImageComparator {
         };
 
         Ok(distance)
-    }
-
-    /// Compares two images with a configurable threshold
-    /// Returns true if images are similar (distance <= threshold), false otherwise
-    pub async fn compare_images_with_threshold(
-        &self,
-        img1_bytes: &[u8],
-        img2_bytes: &[u8],
-        threshold: u32,
-    ) -> Result<bool> {
-        let distance = self.compare_images_distance(img1_bytes, img2_bytes).await?;
-        Ok(distance <= threshold)
     }
 }
 

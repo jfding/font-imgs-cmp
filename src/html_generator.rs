@@ -38,7 +38,7 @@ impl HtmlGenerator {
 
         // Copy images from cache to website directory
         if let Some(ref cache_dir) = self.cache_dir {
-            self.copy_images(cache_dir, &images_dir, &summary)?;
+            self.copy_images(cache_dir, &images_dir, summary)?;
         }
 
         // Copy assets directory to output
@@ -446,68 +446,6 @@ impl HtmlGenerator {
             .replace("__INITIAL_THRESHOLD__", &initial_threshold.to_string());
 
         Ok(html)
-    }
-
-
-    /// Generate HTML for character cards
-    fn generate_character_cards(
-        &self,
-        characters: &[crate::summary::CharacterInfo],
-        font1: &str,
-        font2: &str,
-    ) -> String {
-        if characters.is_empty() {
-            return r#"<div class="empty-message">No characters in this category.</div>"#.to_string();
-        }
-
-        let mut html = String::from(r#"<div class="characters-grid">"#);
-
-        for char_info in characters {
-            let unicode_hex = char_info.code_point.strip_prefix("U+").unwrap_or(&char_info.code_point);
-            let img1_path = format!("images/{}-{}.jpg", unicode_hex, font1);
-            let img2_path = format!("images/{}-{}.jpg", unicode_hex, font2);
-
-            let distance_html = if let Some(distance) = char_info.distance {
-                format!(r#"<div class="character-distance">Distance: {}</div>"#, distance)
-            } else {
-                String::new()
-            };
-
-            html.push_str(&format!(
-                r#"
-                <div class="character-card">
-                    <div class="character-info">
-                        <div class="character-char">{}</div>
-                        <div class="character-code">{}</div>
-                        {}
-                    </div>
-                    <div class="images-container">
-                        <div class="image-wrapper">
-                            <img src="{}" alt="{} - {}" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
-                            <div class="image-label" style="display:none;">Image not available</div>
-                            <div class="image-label">{}</div>
-                        </div>
-                        <div class="image-wrapper">
-                            <img src="{}" alt="{} - {}" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
-                            <div class="image-label" style="display:none;">Image not available</div>
-                            <div class="image-label">{}</div>
-                        </div>
-                    </div>
-                </div>"#,
-                html_escape(&char_info.char),
-                char_info.code_point,
-                distance_html,
-                img1_path,
-                char_info.char, font1,
-                font1,
-                img2_path,
-                char_info.char, font2,
-                font2,
-            ));
-        }
-
-        html.push_str("</div>");
-        html
     }
 }
 

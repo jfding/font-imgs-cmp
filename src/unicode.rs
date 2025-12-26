@@ -25,6 +25,6 @@ pub fn cjk_characters() -> impl Iterator<Item = char> {
     ranges
         .into_iter()
         .flat_map(|(start, end)| start..=end)
-        .filter_map(|code_point| char::from_u32(code_point))
+        .filter_map(char::from_u32)
 }
 

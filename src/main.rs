@@ -59,7 +59,7 @@ struct Args {
 
     /// Output directory for static website
     /// Default: ./.website
-    #[arg(long, default_value = "./.website")]
+    #[arg(long, default_value = "./website")]
     website_dir: Option<String>,
 
     /// Hash algorithm to use for image comparison
@@ -117,6 +117,7 @@ fn parse_unicode_value(s: &str) -> Result<u32> {
 ///   - Multiple values: "1234,5679"
 ///   - Range: "1234-5678"
 ///   - Combination: "1235-5678,1112"
+///
 /// Returns a vector of code points
 fn parse_unicode_range(s: &str) -> Result<Vec<u32>> {
     let mut code_points = Vec::new();
@@ -188,12 +189,10 @@ async fn main() -> Result<()> {
     };
 
     // Validate Ollama configuration if using Ollama method
-    if matches!(comparison_method, ComparisonMethod::Ollama) {
-        if args.ollama_model.is_none() {
-            anyhow::bail!(
-                "Ollama model is required when using ollama method. Use --ollama-model <model_name>"
-            );
-        }
+    if matches!(comparison_method, ComparisonMethod::Ollama) && args.ollama_model.is_none() {
+        anyhow::bail!(
+            "Ollama model is required when using ollama method. Use --ollama-model <model_name>"
+        );
     }
 
     println!("Starting font comparison:");
@@ -210,7 +209,7 @@ async fn main() -> Result<()> {
     println!();
 
     // Initialize components
-    let cache_dir = args.cache_dir.as_ref().map(|s| PathBuf::from(s));
+    let cache_dir = args.cache_dir.as_ref().map(PathBuf::from);
     let api_client = Arc::new(api::ApiClient::with_cache(args.api_url.clone(), cache_dir)?);
 
     // Create comparator with appropriate configuration
@@ -349,6 +348,7 @@ async fn main() -> Result<()> {
     println!("All characters queued. Processing...");
 
     // Collect results
+    #[allow(clippy::type_complexity)]
     let mut results: Vec<(usize, Option<(char, bool, Option<u32>)>)> = Vec::new();
     for (index, handle) in handles {
         match handle.await {
@@ -414,7 +414,7 @@ async fn main() -> Result<()> {
     // Generate website if requested
     if let Some(ref website_dir) = args.website_dir {
         println!("\nGenerating static website...");
-        let cache_dir = args.cache_dir.as_ref().map(|s| PathBuf::from(s));
+        let cache_dir = args.cache_dir.as_ref().map(PathBuf::from);
         let html_gen = html_generator::HtmlGenerator::new(
             PathBuf::from(website_dir),
             &args.hash_alg,
